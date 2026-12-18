@@ -45,9 +45,9 @@ interface NavMenuProps {
     /** Replaces the rows with the sign-out confirmation. */
     confirmingSignOut: boolean
     signOutPending: boolean
-    signOutError: string | null
+    signOutError: Error | null
     onCancelSignOut: () => void
-    onConfirmSignOut: () => void
+    onConfirmSignOut: (mode?: 'local') => void
 }
 
 interface MenuRowProps {

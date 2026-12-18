@@ -1,0 +1,20 @@
+diff --git a/android/build.gradle b/android/build.gradle
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -17,2 +17,2 @@
+ dependencies {
+-  implementation "androidx.browser:browser:1.6.0"
++  implementation "androidx.browser:browser:1.9.0"
+diff --git a/android/src/main/java/expo/modules/webbrowser/WebBrowserOptions.kt b/android/src/main/java/expo/modules/webbrowser/WebBrowserOptions.kt
+--- a/android/src/main/java/expo/modules/webbrowser/WebBrowserOptions.kt
++++ b/android/src/main/java/expo/modules/webbrowser/WebBrowserOptions.kt
+@@ -14,2 +14,3 @@
+   @Field val enableBarCollapsing: Boolean = false,
++  @Field val preferEphemeralSession: Boolean = false,
+   @Field val showInRecents: Boolean = false,
+diff --git a/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt b/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt
+--- a/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt
++++ b/android/src/main/java/expo/modules/webbrowser/WebBrowserModule.kt
+@@ -125,1 +125,2 @@
+     builder.setUrlBarHidingEnabled(options.enableBarCollapsing)
++    builder.setEphemeralBrowsingEnabled(options.preferEphemeralSession)

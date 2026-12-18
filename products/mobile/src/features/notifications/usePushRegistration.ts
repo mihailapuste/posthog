@@ -2,9 +2,9 @@ import * as Notifications from 'expo-notifications'
 import { useEffect } from 'react'
 import { AppState } from 'react-native'
 
-import { addSignOutTask, useAuthStore } from '@/auth/authStore'
+import { addSessionEndTask, addSignOutTask, useAuthStore } from '@/auth/authStore'
 
-import { refreshPushPermission, syncPushRegistration, unregisterPush } from './pushRegistration'
+import { clearPushRegistration, refreshPushPermission, syncPushRegistration, unregisterPush } from './pushRegistration'
 import { usePushStore } from './pushStore'
 import { pushUnavailableReason } from './pushSupport'
 
@@ -16,6 +16,7 @@ export function usePushRegistration(): void {
     const signedIn = status === 'signed_in' && userUuid !== null
 
     useEffect(() => addSignOutTask(unregisterPush), [])
+    useEffect(() => addSessionEndTask(clearPushRegistration), [])
 
     // biome-ignore lint/correctness/useExhaustiveDependencies: a new user or host needs its own registration.
     useEffect(() => {

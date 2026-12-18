@@ -1,7 +1,7 @@
 import { type ReactElement, useEffect } from 'react'
 import { ActivityIndicator, type StyleProp, Text, View, type ViewStyle } from 'react-native'
 
-import { useAuthStore } from '@/auth/authStore'
+import { SignOutCleanupError, useAuthStore } from '@/auth/authStore'
 import { track } from '@/lib/analytics'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
@@ -10,9 +10,9 @@ import { radii, type } from '@/ui/tokens'
 interface SignOutConfirmProps {
     from: 'settings' | 'nav_menu'
     pending: boolean
-    error?: string | null
+    error?: Error | null
     onCancel: () => void
-    onConfirm: () => void
+    onConfirm: (mode?: 'local') => void
     style?: StyleProp<ViewStyle>
     /** `{testIDPrefix}-sign-out-confirm`, `-cancel` and `-confirm-button`. */
     testIDPrefix: string
@@ -31,6 +31,7 @@ export function SignOutConfirm({
     const styles = useStyles()
     const colors = useColors()
     const host = useAuthStore((state) => state.host)
+    const email = useAuthStore((state) => state.user?.email)
 
     // Both callers mount this only while they ask, so a mount is one confirmation shown.
     // biome-ignore lint/correctness/useExhaustiveDependencies: one event per confirmation, not per prop change.
@@ -45,9 +46,14 @@ export function SignOutConfirm({
 
     return (
         <View style={[styles.confirm, style]} testID={`${testIDPrefix}-sign-out-confirm`}>
-            <Text style={styles.title}>Sign out of {host ? host.replace(/^https?:\/\//, '') : 'PostHog'}?</Text>
-            <Text style={styles.body}>This device stops getting push notifications until you sign in again.</Text>
-            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <Text style={styles.title}>Sign out of {email || host?.replace(/^https?:\/\//, '') || 'PostHog'}?</Text>
+            {error ? (
+                <Text style={styles.error} accessibilityRole="alert">
+                    {error.message}
+                </Text>
+            ) : (
+                <Text style={styles.body}>This device will stop getting notifications for this account.</Text>
+            )}
             <View style={styles.actions}>
                 <Pressable44
                     onPress={cancel}
@@ -59,7 +65,7 @@ export function SignOutConfirm({
                     <Text style={styles.cancelText}>Cancel</Text>
                 </Pressable44>
                 <Pressable44
-                    onPress={onConfirm}
+                    onPress={() => onConfirm()}
                     disabled={pending}
                     accessibilityState={{ busy: pending, disabled: pending }}
                     pressedBackground={colors.pressOverlay}
@@ -73,6 +79,22 @@ export function SignOutConfirm({
                     )}
                 </Pressable44>
             </View>
+            {error instanceof SignOutCleanupError ? (
+                <>
+                    <Text style={styles.body}>
+                        If you sign out anyway, this device may still receive notifications for this account.
+                    </Text>
+                    <Pressable44
+                        onPress={() => onConfirm('local')}
+                        disabled={pending}
+                        pressedBackground={colors.sunken}
+                        style={styles.local}
+                        testID={`${testIDPrefix}-sign-out-anyway`}
+                    >
+                        <Text style={styles.cancelText}>Sign out anyway</Text>
+                    </Pressable44>
+                </>
+            ) : null}
         </View>
     )
 }
@@ -110,6 +132,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderColor: colors.border,
         backgroundColor: colors.surface,
     },
+    local: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     cancelText: {
         ...type.buttonSmall,
         color: colors.ink,

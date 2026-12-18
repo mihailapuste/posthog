@@ -226,17 +226,24 @@ export async function refreshPushPermission(): Promise<void> {
     }
 }
 
+export function clearPushRegistration(): void {
+    usePushStore.setState({ token: null, registeredFor: null, registering: false, error: null })
+}
+
 export async function unregisterPush(): Promise<() => void> {
     const session = sessionGeneration()
     closingSession = session
     try {
+        // A stalled native permission lookup can hold the queue before the unregister request even starts.
+        await withTimeout(() => queue, TOKEN_TIMEOUT_MS + REGISTER_TIMEOUT_MS)
         await enqueue(async () => {
             await waitForPushHydration()
+            if (session !== sessionGeneration()) return
             const { token, registeredFor } = usePushStore.getState()
             if (token && registeredFor === registrationKey()) {
                 await withTimeout((signal) => unregisterPushToken(token, { signal }), UNREGISTER_TIMEOUT_MS)
             }
-            usePushStore.setState({ token: null, registeredFor: null, registering: false, error: null })
+            if (session === sessionGeneration()) clearPushRegistration()
         })
     } catch {
         closingSession = null

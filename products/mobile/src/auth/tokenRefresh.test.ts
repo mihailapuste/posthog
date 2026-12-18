@@ -378,21 +378,25 @@ describe('token refresh through the API client', () => {
         expect(getSessionTokens()?.accessToken).toBe('old-access')
     })
 
-    test('failed session cleanup keeps the old credentials and a retry can sign out', async () => {
-        const cleanup = jest.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(undefined)
-        const removeCleanup = addSignOutTask(cleanup)
-        fetchMock.mockResolvedValue(json(200, {}))
-        try {
-            await expect(useAuthStore.getState().signOut()).rejects.toThrow('Offline')
-            expect(useAuthStore.getState()).toMatchObject({ status: 'signed_in', host: HOST })
-            expect(getSessionTokens()?.accessToken).toBe('old-access')
-            await useAuthStore.getState().signOut()
-            expect(cleanup).toHaveBeenCalledTimes(2)
-            expect(useAuthStore.getState().status).toBe('signed_out')
-        } finally {
-            removeCleanup()
+    test.each([undefined, 'local'] as const)(
+        'a failed cleanup permits a retry or local sign-out (%s)',
+        async (mode) => {
+            const cleanup = jest.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(undefined)
+            const removeCleanup = addSignOutTask(cleanup)
+            fetchMock.mockResolvedValue(json(200, {}))
+            try {
+                await expect(useAuthStore.getState().signOut()).rejects.toThrow('Offline')
+                expect(useAuthStore.getState()).toMatchObject({ status: 'signed_in', host: HOST })
+                expect(getSessionTokens()?.accessToken).toBe('old-access')
+                await useAuthStore.getState().signOut(mode)
+                expect(cleanup).toHaveBeenCalledTimes(mode === 'local' ? 1 : 2)
+                expect(useAuthStore.getState()).toMatchObject({ status: 'signed_out', user: null, projectId: null })
+                expect(await loadTokens()).toBeNull()
+            } finally {
+                removeCleanup()
+            }
         }
-    })
+    )
 
     test('a failed account switch commit reopens the old session cleanup', async () => {
         const recover = jest.fn()

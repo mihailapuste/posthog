@@ -4,7 +4,7 @@ import { registerPushToken, unregisterPushToken } from '@/api/pushTokens'
 import { useAuthStore } from '@/auth/authStore'
 import { setSessionTokens } from '@/auth/tokens'
 
-import { syncPushRegistration, unregisterPush } from './pushRegistration'
+import { clearPushRegistration, syncPushRegistration, unregisterPush } from './pushRegistration'
 import { usePushStore, waitForPushHydration } from './pushStore'
 
 jest.mock('expo-notifications', () => ({
@@ -122,6 +122,30 @@ describe('push registration across session transitions', () => {
         useAuthStore.setState({ status: 'signed_out', signedIn: false })
         recover()
         await jest.advanceTimersByTimeAsync(0)
+    })
+
+    test('stalled permission lookup allows local sign-out without a late registration', async () => {
+        jest.useFakeTimers()
+        usePushStore.setState({ token: 'ExponentPushToken[old]', registeredFor: KEY })
+        let finish!: (status: Notifications.NotificationPermissionsStatus) => void
+        permissions.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve
+                })
+        )
+        const syncing = syncPushRegistration('never')
+        await jest.advanceTimersByTimeAsync(0)
+        const cleanup = expect(unregisterPush()).rejects.toThrow('try again')
+        await jest.advanceTimersByTimeAsync(19_000)
+        await cleanup
+        expect(usePushStore.getState().registeredFor).toBe(KEY)
+        setSessionTokens(null)
+        clearPushRegistration()
+        finish({ granted: true } as Notifications.NotificationPermissionsStatus)
+        await syncing
+        expect(register).not.toHaveBeenCalled()
+        expect(usePushStore.getState()).toMatchObject({ token: null, registeredFor: null })
     })
 
     test('sign out waits for a first registration POST and then deletes its possibly accepted token', async () => {
