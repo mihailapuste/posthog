@@ -16,6 +16,7 @@ import { createStyles, useColors } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
+import { AccountSwitcher } from './AccountSwitcher'
 import { useAuthStore } from './authStore'
 import { OAuthError } from './oauth'
 import { RegionSelect } from './RegionSelect'
@@ -32,11 +33,15 @@ import {
 import { SignInField } from './SignInField'
 import { signInFailureReason } from './signInErrors'
 import { signInReturnParam } from './signInReturn'
+import { useResetSessionNavigation } from './useAuthRedirect'
 
 export function SignInScreen(): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const router = useRouter()
+    const resetNavigation = useResetSessionNavigation()
+    const [adding] = useState(() => useAuthStore.getState().signedIn)
+    const [switching, setSwitching] = useState(false)
     const returnTo = signInReturnParam(useLocalSearchParams<{ next?: string }>().next)
     const insets = useScreenInsets()
     const [viewportHeight, setViewportHeight] = useState(0)
@@ -78,12 +83,16 @@ export function SignInScreen(): ReactElement {
         const method = 'oauth'
         track('mobile_sign_in_started', { method, region, after_expiry: signedOutReason === 'expired' })
         try {
-            await signIn(host, selfHosted ? clientId : (selected?.clientId ?? ''))
+            await signIn(host, selfHosted ? clientId : (selected?.clientId ?? ''), adding ? 'add' : undefined)
             if (useDemoMode.getState().enabled) {
                 track('mobile_demo_ended', { from: 'sign_in' })
             }
             setDemo(false)
-            router.replace(returnTo ?? currentDefaultPageHref())
+            if (adding) {
+                resetNavigation('index')
+            } else {
+                router.replace(returnTo ?? currentDefaultPageHref())
+            }
         } catch (caught) {
             // Retrying cannot help when this platform has no OAuth sign-in.
             const retryable = !(caught instanceof OAuthError && caught.kind === 'unsupported')
@@ -96,6 +105,7 @@ export function SignInScreen(): ReactElement {
             setError({ message: toError(caught).message, retryable })
         }
     })
+    const pending = submit.pending || switching
 
     const changeRegion = (next: RegionId): void => {
         if (next !== region) {
@@ -141,10 +151,17 @@ export function SignInScreen(): ReactElement {
                 </View>
                 <View style={styles.card}>
                     <View style={styles.titleRow}>
-                        <Text style={styles.title}>Log in to </Text>
-                        <Text style={[styles.title, styles.titleChip]}>@PostHog</Text>
+                        <Text style={styles.title}>{adding ? 'Add account' : 'Log in to '}</Text>
+                        {!adding ? <Text style={[styles.title, styles.titleChip]}>@PostHog</Text> : null}
                     </View>
-                    <Text style={styles.sub}>Let's go ship something.</Text>
+                    <Text style={styles.sub}>
+                        {adding
+                            ? 'Your current account will stay signed in on this device.'
+                            : "Let's go ship something."}
+                    </Text>
+                    {!adding ? (
+                        <AccountSwitcher from="sign_in" disabled={submit.pending} onPendingChange={setSwitching} />
+                    ) : null}
                     <View style={styles.form}>
                         {selfHosted ? (
                             <>
@@ -154,7 +171,7 @@ export function SignInScreen(): ReactElement {
                                     onChangeText={setCustomHost}
                                     placeholder="posthog.example.com"
                                     keyboardType="url"
-                                    editable={!submit.pending}
+                                    editable={!pending}
                                     testID="sign-in-host"
                                 />
                                 <SignInField
@@ -163,14 +180,14 @@ export function SignInScreen(): ReactElement {
                                     onChangeText={setClientId}
                                     placeholder="OAuth client ID"
                                     hint="The client ID of the PostHog mobile app registered on this instance."
-                                    editable={!submit.pending}
+                                    editable={!pending}
                                     testID="sign-in-client-id"
                                 />
                             </>
                         ) : (
                             <View style={styles.field}>
                                 <Text style={[type.eyebrow, styles.label]}>DATA REGION</Text>
-                                <RegionSelect value={cloudRegion} onChange={changeRegion} disabled={submit.pending} />
+                                <RegionSelect value={cloudRegion} onChange={changeRegion} disabled={pending} />
                             </View>
                         )}
                         {signedOutReason === 'expired' && !error ? (
@@ -184,7 +201,7 @@ export function SignInScreen(): ReactElement {
                                 {error.retryable ? (
                                     <Pressable44
                                         onPress={() => void submit.run()}
-                                        disabled={submit.pending}
+                                        disabled={pending}
                                         pressedBackground={colors.sunken}
                                         style={styles.retry}
                                         testID="sign-in-retry"
@@ -198,8 +215,8 @@ export function SignInScreen(): ReactElement {
                     <View style={[styles.primary, submit.pending && styles.primaryPending]}>
                         <Pressable44
                             onPress={() => void submit.run()}
-                            disabled={submit.pending}
-                            accessibilityState={{ busy: submit.pending, disabled: submit.pending }}
+                            disabled={pending}
+                            accessibilityState={{ busy: submit.pending, disabled: pending }}
                             pressedBackground={colors.accentHover}
                             style={styles.primaryPressable}
                             testID="sign-in"
@@ -214,7 +231,7 @@ export function SignInScreen(): ReactElement {
                     <View style={styles.links}>
                         <Pressable44
                             onPress={() => changeRegion(selfHosted ? cloudRegion : 'custom')}
-                            disabled={submit.pending}
+                            disabled={pending}
                             pressedStyle={styles.linkPressed}
                             style={styles.link}
                             testID="sign-in-self-hosted"
@@ -226,19 +243,23 @@ export function SignInScreen(): ReactElement {
                     </View>
                     <View style={styles.divider} />
                     <Pressable44
-                        onPress={tryDemo}
-                        disabled={submit.pending}
+                        onPress={
+                            adding
+                                ? () => (router.canGoBack() ? router.back() : router.replace(currentDefaultPageHref()))
+                                : tryDemo
+                        }
+                        disabled={pending}
                         pressedBackground={colors.sunken}
                         style={styles.secondary}
-                        testID="try-demo"
+                        testID={adding ? 'cancel-add-account' : 'try-demo'}
                     >
-                        <Text style={styles.secondaryText}>Try the demo</Text>
+                        <Text style={styles.secondaryText}>{adding ? 'Cancel' : 'Try the demo'}</Text>
                     </Pressable44>
                 </View>
-                {SHOW_SIGNUP_LINK && !selfHosted ? (
+                {SHOW_SIGNUP_LINK && !selfHosted && !adding ? (
                     <Pressable44
                         onPress={createAccount}
-                        disabled={submit.pending}
+                        disabled={pending}
                         accessibilityRole="link"
                         pressedBackground={colors.pressed}
                         style={styles.footer}

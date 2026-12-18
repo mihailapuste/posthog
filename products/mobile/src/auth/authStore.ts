@@ -22,13 +22,19 @@ import {
 } from './account'
 import { authorize, OAuthError, refreshTokens, revokeToken } from './oauth'
 import { type RegionId, regionForHost, validateHost } from './regions'
+import { loadSavedAccount } from './savedSession'
 import { AccountLoadError, accountLoadKind, SignInInputError } from './signInErrors'
 import {
     clearTokens,
     commitSessionTokens,
+    forgetSavedAccount,
+    getSavedAccounts,
     getSessionIdentity,
     getSessionTokens,
     loadTokens,
+    readSavedSession,
+    type SavedAccount,
+    type SessionIdentity,
     type SessionTokens,
     saveRefreshedTokens,
     sessionGeneration,
@@ -59,7 +65,10 @@ export interface AuthState {
     accountError: string | null
     signedOutReason: 'expired' | null
     restore: () => Promise<void>
-    signIn: (host: string, clientId: string) => Promise<void>
+    savedAccounts: SavedAccount[]
+    signIn: (host: string, clientId: string, mode?: 'add') => Promise<void>
+    switchAccount: (id: string) => Promise<void>
+    removeAccount: (id: string) => Promise<void>
     /** Development builds only. The personal API key never refreshes. */
     signInWithPersonalApiKey: (host: string, key: string) => Promise<void>
     selectProject: (projectId: number, from: ProjectSwitchSource) => void
@@ -144,6 +153,7 @@ interface SessionTask<T> {
 let restoring: Promise<void> | null = null
 let reloading: SessionTask<void> | null = null
 let refreshing: SessionTask<string | null> | null = null
+let savingSession: number | null = null
 let signInIntent = 0
 let sessionTransitions: Promise<void> = Promise.resolve()
 const hydration = createPersistHydrationGate()
@@ -175,6 +185,12 @@ async function runSignOutTasks(): Promise<(() => void)[]> {
     }
 }
 
+function revokeSession({ host, clientId }: Pick<AuthState, 'host' | 'clientId'>, tokens: SessionTokens | null): void {
+    if (host && clientId && tokens?.kind === 'oauth' && tokens.refreshToken && validateHost(host).ok) {
+        void revokeToken({ host, clientId, token: tokens.refreshToken })
+    }
+}
+
 export const useAuthStore = create<AuthState>()(
     persist(
         (set, get) => {
@@ -201,12 +217,117 @@ export const useAuthStore = create<AuthState>()(
                 set(accountFields(account, preferProjectId, get().recentProjectIds))
             }
 
+            const activate = async (
+                account: Account,
+                tokens: SessionTokens,
+                owner: SessionIdentity,
+                intent: number,
+                mode: 'replace' | 'add' | 'switch'
+            ): Promise<void> => {
+                const { host, method, clientId } = owner
+                if (intent !== signInIntent) {
+                    throw new OAuthError('cancelled')
+                }
+                const previous = get()
+                const sameAccount = previous.host === host && previous.user?.uuid === account.user.uuid
+                if (sameAccount && mode === 'add') {
+                    throw new SignInInputError(
+                        'Your browser picked the current account. Sign out of PostHog in your browser and try again.'
+                    )
+                }
+                const active = getSessionIdentity()
+                if (
+                    mode !== 'replace' &&
+                    previous.signedIn &&
+                    (!active || active.host !== previous.host || active.userUuid !== previous.user?.uuid)
+                ) {
+                    throw new SignInInputError("Couldn't verify your current account. Reload it before switching.")
+                }
+                const keepPrevious =
+                    mode !== 'replace' && previous.signedIn && !sameAccount && previous.user
+                        ? { email: previous.user.email, projectId: previous.projectId }
+                        : null
+                const previousSession = sessionGeneration()
+                const saved = previous.savedAccounts.find(
+                    (item) => item.host === host && item.userUuid === account.user.uuid
+                )
+                const replacedSession = saved && mode !== 'switch' ? await readSavedSession(saved) : null
+                let recoveries: (() => void)[] = []
+                if (previous.status === 'signed_in') {
+                    recoveries = await runSignOutTasks()
+                }
+                try {
+                    if (keepPrevious) {
+                        // Returning from the browser can start a foreground refresh. Save its rotated pair.
+                        savingSession = previousSession
+                        if (refreshing?.session === previousSession) {
+                            await refreshing.promise.catch(() => undefined)
+                        }
+                    }
+                    if (intent !== signInIntent || sessionGeneration() !== previousSession) {
+                        throw new OAuthError('cancelled')
+                    }
+                    if (previous.status === 'signed_in') {
+                        await Promise.allSettled([...sessionEndTasks].map(async (task) => task()))
+                    }
+                    const previousTokens = getSessionTokens()
+                    const region = regionForHost(host)
+                    const committed = await commitSessionTokens(
+                        tokens,
+                        owner,
+                        keepPrevious,
+                        () => intent === signInIntent && sessionGeneration() === previousSession,
+                        () => {
+                            queryClient.clear()
+                            if (previous.signedIn && !sameAccount) resetAnalytics()
+                            set({
+                                ...accountFields(
+                                    account,
+                                    sameAccount ? previous.projectId : (saved?.projectId ?? null),
+                                    sameAccount ? previous.recentProjectIds : []
+                                ),
+                                savedAccounts: getSavedAccounts(),
+                                accountLoading: false,
+                                status: 'signed_in',
+                                signedIn: true,
+                                region,
+                                host,
+                                clientId,
+                                method,
+                                signedOutReason: null,
+                            })
+                        }
+                    )
+                    if (!committed) {
+                        throw new OAuthError('cancelled')
+                    }
+                    identify(account.user.distinctId)
+                    track(mode === 'switch' ? 'mobile_account_switched' : 'mobile_signed_in', { method, region })
+                    if (replacedSession && replacedSession.tokens.refreshToken !== tokens.refreshToken) {
+                        revokeSession(replacedSession.identity, replacedSession.tokens)
+                    }
+                    if (!keepPrevious) {
+                        revokeSession(previous, previousTokens)
+                    }
+                } catch (error) {
+                    if (sessionGeneration() === previousSession) {
+                        for (const recover of recoveries) {
+                            recover()
+                        }
+                    }
+                    throw error
+                } finally {
+                    savingSession = null
+                }
+            }
+
             const completeSignIn = async (
                 tokens: SessionTokens,
                 method: AuthMethod,
                 host: string,
                 clientId: string | null,
-                intent: number
+                intent: number,
+                mode: 'replace' | 'add' = 'replace'
             ): Promise<void> => {
                 let account: Account
                 try {
@@ -214,77 +335,8 @@ export const useAuthStore = create<AuthState>()(
                 } catch (error) {
                     throw new AccountLoadError(accountLoadKind(error), accountLoadMessage(error, method))
                 }
-                await serializeSessionTransition(async () => {
-                    if (intent !== signInIntent) {
-                        throw new OAuthError('cancelled')
-                    }
-                    const previous = get()
-                    const previousSession = sessionGeneration()
-                    let recoveries: (() => void)[] = []
-                    if (previous.status === 'signed_in') {
-                        recoveries = await runSignOutTasks()
-                    }
-                    try {
-                        if (intent !== signInIntent) {
-                            throw new OAuthError('cancelled')
-                        }
-                        if (previous.status === 'signed_in') {
-                            await Promise.allSettled([...sessionEndTasks].map(async (task) => task()))
-                        }
-                        const previousTokens = getSessionTokens()
-                        const region = regionForHost(host)
-                        const committed = await commitSessionTokens(
-                            tokens,
-                            { host, clientId, method, userUuid: account.user.uuid },
-                            () => intent === signInIntent && sessionGeneration() === previousSession,
-                            () => {
-                                queryClient.clear()
-                                const sameAccount = previous.host === host && previous.user?.uuid === account.user.uuid
-                                set({
-                                    ...accountFields(
-                                        account,
-                                        sameAccount ? previous.projectId : null,
-                                        sameAccount ? previous.recentProjectIds : []
-                                    ),
-                                    status: 'signed_in',
-                                    signedIn: true,
-                                    region,
-                                    host,
-                                    clientId,
-                                    method,
-                                    signedOutReason: null,
-                                })
-                            }
-                        )
-                        if (!committed) {
-                            throw new OAuthError('cancelled')
-                        }
-                        if (previous.status === 'signed_in') {
-                            queryClient.clear()
-                        }
-                        identify(account.user.distinctId)
-                        track('mobile_signed_in', { method, region })
-                        if (
-                            previousTokens?.kind === 'oauth' &&
-                            previousTokens.refreshToken &&
-                            previous.host &&
-                            previous.clientId
-                        ) {
-                            void revokeToken({
-                                host: previous.host,
-                                clientId: previous.clientId,
-                                token: previousTokens.refreshToken,
-                            })
-                        }
-                    } catch (error) {
-                        if (sessionGeneration() === previousSession) {
-                            for (const recover of recoveries) {
-                                recover()
-                            }
-                        }
-                        throw error
-                    }
-                })
+                const owner = { host, clientId, method, userUuid: account.user.uuid }
+                await serializeSessionTransition(() => activate(account, tokens, owner, intent, mode))
             }
 
             return {
@@ -303,11 +355,13 @@ export const useAuthStore = create<AuthState>()(
                 accountLoading: false,
                 accountError: null,
                 signedOutReason: null,
+                savedAccounts: [],
 
                 restore: () => {
                     restoring ??= (async () => {
                         await waitForHydration()
                         const tokens = await loadTokens()
+                        set({ savedAccounts: getSavedAccounts() })
                         const owner = getSessionIdentity()
                         if (!tokens || !owner || !validateHost(owner.host).ok) {
                             setSessionTokens(null)
@@ -366,7 +420,42 @@ export const useAuthStore = create<AuthState>()(
                     return restoring
                 },
 
-                signIn: async (host, clientId) => {
+                switchAccount: (id) => {
+                    const intent = ++signInIntent
+                    return serializeSessionTransition(async () => {
+                        const saved = get().savedAccounts.find((item) => item.id === id)
+                        if (!saved || intent !== signInIntent) throw new OAuthError('cancelled')
+                        track('mobile_account_switch_started')
+                        try {
+                            const { account, identity, tokens } = await loadSavedAccount(saved)
+                            await activate(account, tokens, identity, intent, 'switch')
+                        } catch (error) {
+                            const expired =
+                                error instanceof NotSignedInError ||
+                                (error instanceof OAuthError && error.kind === 'session_expired')
+                            track('mobile_account_switch_failed', { expired })
+                            if (expired) {
+                                await forgetSavedAccount(saved)
+                                set({ savedAccounts: getSavedAccounts() })
+                                throw new SignInInputError('That session ended. Log in again to use this account.')
+                            }
+                            throw error
+                        }
+                    })
+                },
+
+                removeAccount: (id) =>
+                    serializeSessionTransition(async () => {
+                        const saved = get().savedAccounts.find((item) => item.id === id)
+                        if (!saved) return
+                        const session = await readSavedSession(saved)
+                        await forgetSavedAccount(saved)
+                        set({ savedAccounts: getSavedAccounts() })
+                        if (session) revokeSession(session.identity, session.tokens)
+                        track('mobile_saved_account_removed')
+                    }),
+
+                signIn: async (host, clientId, mode) => {
                     const validation = validateHost(host)
                     if (!validation.ok) {
                         throw new SignInInputError(validation.error)
@@ -378,15 +467,9 @@ export const useAuthStore = create<AuthState>()(
                     const intent = ++signInIntent
                     const tokens = await authorize({ host: validation.host, clientId: trimmedClientId })
                     try {
-                        await completeSignIn(tokens, 'oauth', validation.host, trimmedClientId, intent)
+                        await completeSignIn(tokens, 'oauth', validation.host, trimmedClientId, intent, mode)
                     } catch (error) {
-                        if (tokens.refreshToken) {
-                            void revokeToken({
-                                host: validation.host,
-                                clientId: trimmedClientId,
-                                token: tokens.refreshToken,
-                            })
-                        }
+                        revokeSession({ host: validation.host, clientId: trimmedClientId }, tokens)
                         throw error
                     }
                 },
@@ -500,10 +583,7 @@ export const useAuthStore = create<AuthState>()(
                                 throw new SignOutCleanupError(toError(error).message)
                             }
                         }
-                        const tokens = getSessionTokens()
-                        if (tokens?.kind === 'oauth' && tokens.refreshToken && host && clientId) {
-                            void revokeToken({ host, clientId, token: tokens.refreshToken })
-                        }
+                        revokeSession({ host, clientId }, getSessionTokens())
                         if (mode === 'local') track('mobile_local_sign_out_confirmed')
                         await endSession('user')
                     })
@@ -601,6 +681,7 @@ export function refreshAccessToken(): Promise<string | null> {
     if (refreshing?.session === session) {
         return refreshing.promise
     }
+    if (savingSession === session) return Promise.resolve(null)
     const promise = refreshOnce().finally(() => {
         if (refreshing?.promise === promise) {
             refreshing = null

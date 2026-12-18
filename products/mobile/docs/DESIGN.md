@@ -264,8 +264,9 @@ In Live filters, dragging down from an editor returns to the filter list with th
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
   shows Chats selected. Loading, error, empty and "No matches" are separate screens.
-- **Nav menu** (More in the tabs header): project and organization names (opens Switch project), then on Home a section with
-  Open on web and on Views a section with Edit pins, then Settings and Sign out.
+- **Nav menu** (More in the tabs header) shows the project and organization, then the account dropdown.
+  Expand the email and host to switch accounts, remove a saved login or add another account.
+  Home includes Open on web and Views includes Edit pins. Settings and Sign out come last.
 - **Report**: top chrome, headline, the byline with the Owner and Priority chips (`ReportMeta`), lede,
   "Read the full report" (only when there is a summary or a signal), evidence (trace, quotes, replay), facts,
   the observation card, impact tiles, charts, activity, and the action bar.
@@ -306,7 +307,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
-  Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
+  Signed-in users see the same account dropdown as More at the top. Demo mode keeps account details below App.
   Start page and Appearance use the same radio rows (`SettingsRadioRow`).
   The Project row shows the active project and organization and opens the same picker as More.
   The picker lists up to four recently opened projects, with a check on the active one.

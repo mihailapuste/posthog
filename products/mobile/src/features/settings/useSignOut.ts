@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router'
 import { useState } from 'react'
 
 import { useAuthStore } from '@/auth/authStore'
+import { useResetSessionNavigation } from '@/auth/useAuthRedirect'
 import { useDemoMode } from '@/demo/demoMode'
 import { track } from '@/lib/analytics'
 import { toError } from '@/lib/errors'
@@ -20,7 +21,7 @@ export function useExitDemo(): () => void {
 
 // Demo mode stays on until the session ends, so no screen loads live data in between.
 export function useSignOutAction(): AsyncAction<[mode?: 'local']> & { error: Error | null; clearError: () => void } {
-    const router = useRouter()
+    const resetNavigation = useResetSessionNavigation()
     const [error, setError] = useState<Error | null>(null)
     const signOut = useAuthStore((state) => state.signOut)
     const setDemo = useDemoMode((state) => state.setEnabled)
@@ -32,7 +33,7 @@ export function useSignOutAction(): AsyncAction<[mode?: 'local']> & { error: Err
                 track('mobile_demo_ended', { from: 'sign_out' })
             }
             setDemo(false)
-            router.replace('/sign-in')
+            resetNavigation('sign-in')
         } catch (caught) {
             setError(toError(caught))
         }

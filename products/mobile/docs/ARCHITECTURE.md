@@ -54,7 +54,8 @@ products/mobile/
                           ([LIVE.md](LIVE.md)).
     auth/                 oauth.ts (PKCE flow, refresh, revoke), tokens.ts (secure store),
                           account.ts (@me and projects), regions.ts (hosts and client ids),
-                          authStore.ts (zustand), useViewer, SignInScreen
+                          authStore.ts (zustand), savedSession.ts (account verification and refresh),
+                          useViewer, SignInScreen, AccountSwitcher
     model/                types.ts (the view-model contract), sources.ts, agent.ts, queryStates.ts,
                           live.ts (Live view models), adapters/ (Today, signals and Live responses -> view models)
     demo/                 briefings.ts (raw prototype data), fixtures.ts (view models), derive.ts,
@@ -227,8 +228,11 @@ Details per domain: [DATA.md](DATA.md), [HANDOFF.md](HANDOFF.md), [CHAT.md](CHAT
   tokens in the secure store): `status`, `signedIn`, `region`, `host`, `clientId`, `method`,
   `user`, `organizations`, `projects`, `projectId`, `projectName`, `signedOutReason`;
   actions `restore`, `signIn`, `signInWithPersonalApiKey` (dev builds), `selectProject`,
-  `reloadAccount`, `signOut`. It installs the auth provider that `src/api/client.ts` uses for
-  the base URL, bearer token and refresh.
+  `reloadAccount`, `switchAccount`, `removeAccount`, `signOut`. It installs the auth provider that
+  `src/api/client.ts` uses for the base URL, bearer token and refresh.
+  SecureStore holds the active session and the list of saved accounts. Each inactive account has a
+  separate SecureStore entry. A switch verifies the host and user UUID before changing the active
+  session. Each account remembers its last project. Signing out removes only the active account.
 - `useDemoMode` (`src/demo/demoMode.ts`, persists only `enabled`): in-memory demo state for
   hand-offs, decisions, snoozes, read flags, reviewers and the activity log.
 - `useSnoozeStore` (`src/features/snooze/snoozeStore.ts`, persisted): time and signal-count

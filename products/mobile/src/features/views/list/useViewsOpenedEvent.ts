@@ -1,3 +1,4 @@
+import { hashKey, notifyManager } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 
 import { queryClient } from '@/api/queryClient'
@@ -22,9 +23,20 @@ export function useViewsOpenedEvent(focused: boolean): void {
     const demo = useDataMode() === 'demo'
     const scope = useProjectScope()
     // Reads the pin list the Views screen loads, without fetching it from the tab bar.
-    const subscribe = useCallback((listener: () => void) => queryClient.getQueryCache().subscribe(listener), [])
+    const key = viewsKeys.shortcuts(demo ? null : scope)
+    const queryHash = hashKey(key)
+    const subscribe = useCallback(
+        (listener: () => void) => {
+            // Account changes rebuild the cache while other screens render. Notify the tab bar after that render.
+            const notify = notifyManager.batchCalls(listener)
+            return queryClient.getQueryCache().subscribe((event) => {
+                if (event.query.queryHash === queryHash) notify()
+            })
+        },
+        [queryHash]
+    )
     const cached = useSyncExternalStore(subscribe, () =>
-        queryClient.getQueryData<PaginatedApi<FileSystemShortcutApi>>(viewsKeys.shortcuts(demo ? null : scope))
+        queryClient.getQueryData<PaginatedApi<FileSystemShortcutApi>>(key)
     )
     const demoRows = useDemoViews((state) => state.shortcuts)
     const rows = demo ? demoRows : cached?.results

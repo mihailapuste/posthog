@@ -1,6 +1,8 @@
 import { type ComponentType, type ReactElement, useEffect, useState } from 'react'
 import { ScrollView, Text, View } from 'react-native'
+import { AccountSwitcher } from '@/auth/AccountSwitcher'
 import { useAuthStore } from '@/auth/authStore'
+import { useDemoMode } from '@/demo/demoMode'
 import { ProjectSheet } from '@/features/projects/ProjectSheet'
 import { InternalUsersToggle } from '@/features/settings/InternalUsersToggle'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
@@ -102,6 +104,8 @@ export function NavMenu({
     const width = Math.min(400, Math.round(windowWidth * 0.75) + 22)
     const cardStyle = useFloatingMenuStyle(topOffset(insets, 60), width)
     const [pickingProject, setPickingProject] = useState(false)
+    const signedIn = useAuthStore((state) => state.signedIn)
+    const demo = useDemoMode((state) => state.enabled)
 
     useEffect(() => {
         if (!visible) {
@@ -170,6 +174,12 @@ export function NavMenu({
                         />
                     ) : (
                         <>
+                            {visible && signedIn && !demo ? (
+                                <>
+                                    <AccountSwitcher from="nav_menu" onClose={onClose} />
+                                    <View style={styles.divider} />
+                                </>
+                            ) : null}
                             <Pressable44
                                 accessibilityRole="link"
                                 accessibilityLabel={
