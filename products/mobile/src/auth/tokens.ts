@@ -1,3 +1,4 @@
+import { randomUUID } from 'expo-crypto'
 import * as SecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
 
@@ -27,26 +28,41 @@ export interface SessionIdentity {
     readonly userUuid: string
 }
 
+export interface SavedAccount {
+    id: string
+    host: string
+    userUuid: string
+    email: string
+    projectId: number | null
+}
+
 interface SessionEnvelope {
     version: 1
     identity: SessionIdentity
     tokens: SessionTokens
+    savedAccounts?: SavedAccount[]
 }
 
 let identity: SessionIdentity | null = null
+let savedAccounts: SavedAccount[] = []
+
+export function getSavedAccounts(): SavedAccount[] {
+    return savedAccounts
+}
 
 export function getSessionIdentity(): SessionIdentity | null {
     return identity
 }
 
-function storedSession(tokens: SessionTokens, owner: SessionIdentity | null): string {
+function storedSession(tokens: SessionTokens, owner: SessionIdentity | null, accounts = savedAccounts): string {
     if (!owner || owner.method !== tokens.kind) {
         throw new Error('Session identity is required to persist credentials')
     }
-    return JSON.stringify({ version: 1, identity: owner, tokens } satisfies SessionEnvelope)
+    return JSON.stringify({ version: 1, identity: owner, tokens, savedAccounts: accounts } satisfies SessionEnvelope)
 }
 
 const STORAGE_KEY = 'posthog_mobile_session'
+const savedKey = (id: string): string => `${STORAGE_KEY}_${id}`
 
 let current: SessionTokens | null = null
 let generation = 0
@@ -175,22 +191,18 @@ function toSessionTokens(value: unknown): SessionTokens | null {
         : null
 }
 
-export async function loadTokens(): Promise<SessionTokens | null> {
-    let raw: string | null = null
+function parseEnvelope(raw: string | null): Partial<SessionEnvelope> | null {
     try {
-        raw = await readItem(STORAGE_KEY)
+        const parsed = raw ? JSON.parse(raw) : null
+        return parsed?.version === 1 ? parsed : null
     } catch {
-        raw = null
+        return null
     }
-    let parsed: unknown = null
-    try {
-        parsed = raw ? JSON.parse(raw) : null
-    } catch {
-        parsed = null
-    }
-    const envelope = parsed as Partial<SessionEnvelope> | null
+}
+
+function readCredentials(envelope: Partial<SessionEnvelope> | null): SessionEnvelope | null {
     const owner = envelope?.identity
-    const tokens = envelope?.version === 1 ? toSessionTokens(envelope.tokens) : null
+    const tokens = toSessionTokens(envelope?.tokens)
     const validOwner =
         owner &&
         typeof owner.host === 'string' &&
@@ -201,11 +213,63 @@ export async function loadTokens(): Promise<SessionTokens | null> {
         (owner.method === 'oauth'
             ? typeof owner.clientId === 'string' && owner.clientId.length > 0
             : owner.clientId === null)
-    current = validOwner ? tokens : null
-    identity = validOwner ? Object.freeze({ ...owner }) : null
-    generation += 1
-    publishTokens('session')
+    return validOwner && tokens ? { version: 1, identity: owner, tokens } : null
+}
+
+function isSavedAccount(value: SavedAccount): boolean {
+    return (
+        typeof value?.id === 'string' &&
+        /^[a-zA-Z0-9-]+$/.test(value.id) &&
+        typeof value.host === 'string' &&
+        typeof value.userUuid === 'string' &&
+        typeof value.email === 'string' &&
+        (value.projectId === null || Number.isInteger(value.projectId))
+    )
+}
+
+export async function loadTokens(): Promise<SessionTokens | null> {
+    const envelope = parseEnvelope(await readItem(STORAGE_KEY).catch(() => null))
+    const active = readCredentials(envelope)
+    savedAccounts = Array.isArray(envelope?.savedAccounts) ? envelope.savedAccounts.filter(isSavedAccount) : []
+    setSessionTokens(active?.tokens ?? null, active?.identity)
     return current
+}
+
+async function writeCurrent(accounts: SavedAccount[]): Promise<void> {
+    if (current) {
+        await writeItem(STORAGE_KEY, storedSession(current, identity, accounts))
+    } else if (accounts.length) {
+        await writeItem(STORAGE_KEY, JSON.stringify({ version: 1, savedAccounts: accounts }))
+    } else {
+        await deleteItem(STORAGE_KEY)
+    }
+}
+
+export async function readSavedSession(account: SavedAccount): Promise<SessionEnvelope | null> {
+    const session = readCredentials(parseEnvelope(await readItem(savedKey(account.id))))
+    return session?.identity.host === account.host && session.identity.userUuid === account.userUuid ? session : null
+}
+
+export async function saveInactiveTokens(
+    account: SavedAccount,
+    tokens: SessionTokens,
+    owner: SessionIdentity
+): Promise<void> {
+    await serializeStorage(async () => {
+        if (savedAccounts.some((item) => item.id === account.id)) {
+            await writeItem(savedKey(account.id), storedSession(tokens, owner, []))
+        }
+    })
+}
+
+export async function forgetSavedAccount(account: SavedAccount): Promise<void> {
+    await serializeStorage(async () => {
+        const remaining = savedAccounts.filter((item) => item.id !== account.id)
+        if (remaining.length === savedAccounts.length) return
+        await deleteItem(savedKey(account.id))
+        await writeCurrent(remaining)
+        savedAccounts = remaining
+    })
 }
 
 /**
@@ -225,6 +289,7 @@ export async function saveTokens(tokens: SessionTokens, owner: SessionIdentity |
 export async function commitSessionTokens(
     tokens: SessionTokens,
     owner: SessionIdentity,
+    keepPrevious: Pick<SavedAccount, 'email' | 'projectId'> | null,
     canPublish: () => boolean,
     publish: () => void
 ): Promise<boolean> {
@@ -232,19 +297,28 @@ export async function commitSessionTokens(
         if (!canPublish()) {
             return false
         }
-        await writeItem(STORAGE_KEY, storedSession(tokens, owner))
-        if (!canPublish()) {
-            // A sign out or later sign-in started while SecureStore was writing. Restore the current session before
-            // the queued transition can run, so a relaunch never pairs the earlier candidate with the later host.
-            if (current) {
-                await writeItem(STORAGE_KEY, storedSession(current, identity))
-            } else {
-                await deleteItem(STORAGE_KEY)
+        const selected = savedAccounts.find((item) => item.host === owner.host && item.userUuid === owner.userUuid)
+        const next = savedAccounts.filter((item) => item !== selected)
+        // Each token pair has its own SecureStore item. The active record commits the switch and its index together.
+        let staged: SavedAccount | undefined
+        if (keepPrevious && identity && current) {
+            staged = { ...keepPrevious, id: randomUUID(), host: identity.host, userUuid: identity.userUuid }
+            await writeItem(savedKey(staged.id), storedSession(current, identity, []))
+            next.unshift(staged)
+        }
+        try {
+            await writeItem(STORAGE_KEY, storedSession(tokens, owner, next))
+            if (!canPublish()) {
+                await writeCurrent(savedAccounts)
+                return false
             }
-            return false
+            savedAccounts = next
+        } finally {
+            if (staged && savedAccounts !== next) await deleteItem(savedKey(staged.id))
         }
         setSessionTokens(tokens, owner)
         publish()
+        if (selected) await deleteItem(savedKey(selected.id)).catch(() => undefined)
         return true
     })
 }
@@ -270,9 +344,12 @@ export async function clearTokens(): Promise<void> {
     identity = null
     generation += 1
     publishTokens('session')
-    try {
-        await serializeStorage(() => deleteItem(STORAGE_KEY))
-    } catch {
-        // A failed delete leaves a token that the next restore tries and the server rejects.
-    }
+    await serializeStorage(async () => {
+        try {
+            await writeCurrent(savedAccounts)
+        } catch {
+            // A failed delete must not restore the signed-out session on the next launch.
+            await writeItem(STORAGE_KEY, JSON.stringify({ version: 1, savedAccounts }))
+        }
+    })
 }

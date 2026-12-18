@@ -4,12 +4,15 @@ import { AppState, type AppStateStatus } from 'react-native'
 import { apiJson, NotSignedInError, projectPath } from '@/api/client'
 import { TransportError } from '@/api/transport'
 
-import { addSessionEndTask, addSignOutTask, installAuthProvider, useAuthStore } from './authStore'
+import { addSessionEndTask, addSignOutTask, installAuthProvider, refreshAccessToken, useAuthStore } from './authStore'
 import { authorize, OAuthError, refreshTokens } from './oauth'
 import {
+    getSavedAccounts,
     getSessionIdentity,
     getSessionTokens,
     loadTokens,
+    readSavedSession,
+    type SavedAccount,
     type SessionTokens,
     saveTokens,
     setSessionTokens,
@@ -19,6 +22,7 @@ jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 )
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }))
+jest.mock('expo-crypto', () => ({ randomUUID: jest.requireActual('node:crypto').randomUUID }))
 jest.mock('expo-auth-session', () => ({
     AuthRequest: jest.fn().mockImplementation(() => ({
         redirectUri: 'posthog://callback',
@@ -44,7 +48,7 @@ const HOST = 'https://us.posthog.com'
 const OLD_HOST = 'https://old-instance.example.com'
 const NEW_HOST = 'https://new-instance.example.com'
 
-function accountResponse(uuid: string): Response {
+function accountResponse(uuid: string, projectIds: number[] = []): Response {
     return json(200, {
         id: 7,
         uuid,
@@ -52,8 +56,10 @@ function accountResponse(uuid: string): Response {
         email: `${uuid}@example.com`,
         first_name: '',
         last_name: '',
-        team: null,
-        organization: null,
+        team: projectIds.length ? { id: projectIds[0] } : null,
+        organization: projectIds.length
+            ? { id: uuid, name: uuid, teams: projectIds.map((id) => ({ id, name: `Project ${id}` })) }
+            : null,
         organizations: [],
     })
 }
@@ -73,11 +79,16 @@ describe('token refresh through the API client', () => {
         globalThis.fetch = fetchMock as unknown as typeof fetch
         fetchMock.mockReset()
         installAuthProvider()
+        await SecureStore.deleteItemAsync('posthog_mobile_session')
+        await loadTokens()
         useAuthStore.setState({
             status: 'signed_in',
             signedIn: true,
             host: HOST,
             clientId: 'test-client',
+            method: 'oauth',
+            user: { uuid: 'example-user', distinctId: 'example-user', name: 'Work', email: 'work@example.com' },
+            savedAccounts: [],
             projectId: 2,
             signedOutReason: null,
         })
@@ -92,6 +103,177 @@ describe('token refresh through the API client', () => {
             },
             { host: HOST, clientId: 'test-client', method: 'oauth', userUuid: 'example-user' }
         )
+    })
+
+    function savedWorkAccount(): SavedAccount {
+        const [account] = useAuthStore.getState().savedAccounts
+        if (!account) throw new Error('Expected a saved work account')
+        return account
+    }
+
+    async function addPersonal(host = HOST): Promise<string> {
+        fetchMock.mockResolvedValueOnce(
+            json(200, { access_token: 'personal', refresh_token: 'personal-refresh', expires_in: 604800 })
+        )
+        fetchMock.mockResolvedValueOnce(accountResponse('personal', [3]))
+        await useAuthStore.getState().signIn(host, 'personal-client', 'add')
+        return savedWorkAccount().id
+    }
+
+    test('a new login requests a private browser session after sign-out', async () => {
+        const { AuthRequest } = jest.requireMock('expo-auth-session') as { AuthRequest: jest.Mock }
+        const promptAsync = jest.fn().mockResolvedValue({ type: 'cancel' })
+        AuthRequest.mockImplementationOnce(() => ({ promptAsync }))
+        fetchMock.mockResolvedValueOnce(json(200, {}))
+        await useAuthStore.getState().signOut()
+        await expect(useAuthStore.getState().signIn(HOST, 'test-client')).rejects.toMatchObject({ kind: 'cancelled' })
+        expect(promptAsync).toHaveBeenCalledWith(
+            { authorizationEndpoint: `${HOST}/oauth/authorize` },
+            { preferEphemeralSession: true }
+        )
+        expect(getSessionTokens()).toBeNull()
+    })
+
+    test('adding an account preserves the previous login and switching back restores its project', async () => {
+        const work = await addPersonal()
+        expect(useAuthStore.getState()).toMatchObject({
+            user: { uuid: 'personal' },
+            projectId: 3,
+            recentProjectIds: [3],
+            savedAccounts: [{ id: work, email: 'work@example.com', host: HOST, projectId: 2 }],
+        })
+        expect(await loadTokens()).toMatchObject({ accessToken: 'personal' })
+        expect(getSavedAccounts()).toEqual(useAuthStore.getState().savedAccounts)
+        fetchMock.mockResolvedValueOnce(accountResponse('example-user', [1, 2]))
+        await useAuthStore.getState().switchAccount(work)
+        expect(authorization(fetchMock.mock.calls[2]?.[1])).toBe('Bearer old-access')
+        expect(useAuthStore.getState()).toMatchObject({
+            user: { uuid: 'example-user' },
+            projectId: 2,
+            recentProjectIds: [2],
+            savedAccounts: [{ email: 'personal@example.com', projectId: 3 }],
+        })
+        expect(await loadTokens()).toMatchObject({ accessToken: 'old-access', refreshToken: 'old-refresh' })
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
+    test('a failed switch keeps the active session and saves a rotated token for retry at the original host', async () => {
+        const work = await addPersonal(NEW_HOST)
+        fetchMock.mockResolvedValueOnce(json(401, {}))
+        fetchMock.mockResolvedValueOnce(
+            json(200, { access_token: 'rotated', refresh_token: 'rotated-refresh', expires_in: 3600 })
+        )
+        fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'))
+        await expect(useAuthStore.getState().switchAccount(work)).rejects.toBeInstanceOf(TransportError)
+        expect(useAuthStore.getState()).toMatchObject({ host: NEW_HOST, user: { uuid: 'personal' } })
+        expect(getSessionTokens()?.accessToken).toBe('personal')
+        expect(fetchMock.mock.calls[3]?.[0]).toBe(`${HOST}/oauth/token`)
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toMatchObject({
+            refresh_token: 'old-refresh',
+            client_id: 'test-client',
+        })
+        fetchMock.mockResolvedValueOnce(accountResponse('example-user'))
+        await useAuthStore.getState().switchAccount(work)
+        expect(authorization(fetchMock.mock.calls[5]?.[1])).toBe('Bearer rotated')
+        expect(getSessionTokens()?.refreshToken).toBe('rotated-refresh')
+    })
+
+    test('a foreground refresh in progress when adding another login is saved with the first account', async () => {
+        let finish: (response: Response) => void = () => undefined
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve
+                })
+        )
+        const refresh = refreshAccessToken()
+        const adding = addPersonal()
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+        finish(json(200, { access_token: 'rotated', refresh_token: 'rotated-refresh', expires_in: 3600 }))
+        await Promise.all([refresh, adding])
+        expect((await readSavedSession(savedWorkAccount()))?.tokens.refreshToken).toBe('rotated-refresh')
+        expect(getSessionTokens()?.accessToken).toBe('personal')
+    })
+
+    test.each(['expired', 'wrong identity'])(
+        'a saved login with %s is removed without ending the current session',
+        async (reason) => {
+            const work = await addPersonal()
+            if (reason === 'expired') {
+                fetchMock
+                    .mockResolvedValueOnce(json(401, {}))
+                    .mockResolvedValueOnce(json(400, { error: 'invalid_grant' }))
+            } else {
+                fetchMock.mockResolvedValueOnce(accountResponse('different-user'))
+            }
+            await expect(useAuthStore.getState().switchAccount(work)).rejects.toThrow('Log in again')
+            expect(useAuthStore.getState()).toMatchObject({ savedAccounts: [], user: { uuid: 'personal' } })
+            expect(getSessionTokens()?.accessToken).toBe('personal')
+        }
+    )
+
+    test('adding the current login again does not replace it or make a duplicate', async () => {
+        fetchMock
+            .mockResolvedValueOnce(json(200, { access_token: 'duplicate' }))
+            .mockResolvedValueOnce(accountResponse('example-user'))
+        await expect(useAuthStore.getState().signIn(HOST, 'test-client', 'add')).rejects.toThrow('current account')
+        expect(getSavedAccounts()).toEqual([])
+        expect(getSessionTokens()?.accessToken).toBe('old-access')
+    })
+
+    test('signing out removes only the active account and never opens a saved one automatically', async () => {
+        const work = await addPersonal()
+        fetchMock.mockResolvedValueOnce(json(200, {}))
+        await useAuthStore.getState().signOut()
+        expect(await loadTokens()).toBeNull()
+        expect(getSavedAccounts()).toMatchObject([{ id: work }])
+        expect(useAuthStore.getState()).toMatchObject({ signedIn: false, user: null })
+        fetchMock.mockResolvedValueOnce(accountResponse('example-user'))
+        await useAuthStore.getState().switchAccount(work)
+        expect(useAuthStore.getState()).toMatchObject({
+            signedIn: true,
+            user: { uuid: 'example-user' },
+            savedAccounts: [],
+        })
+    })
+
+    test('logging in again as a saved user retires the older grant without duplicating the login', async () => {
+        await addPersonal()
+        fetchMock.mockResolvedValueOnce(json(200, { access_token: 'new-work', refresh_token: 'new-work-refresh' }))
+        fetchMock.mockResolvedValueOnce(accountResponse('example-user', [1, 2]))
+        fetchMock.mockResolvedValueOnce(json(200, {}))
+        await useAuthStore.getState().signIn(HOST, 'test-client', 'add')
+        expect(getSessionTokens()?.refreshToken).toBe('new-work-refresh')
+        expect(useAuthStore.getState()).toMatchObject({
+            user: { uuid: 'example-user' },
+            projectId: 2,
+            savedAccounts: [{ userUuid: 'personal' }],
+        })
+        expect(String(fetchMock.mock.calls[4]?.[1]?.body)).toContain('token=old-refresh')
+    })
+
+    test('a failed keychain delete is overwritten so restarting cannot restore a signed-out account', async () => {
+        const remove = jest.spyOn(SecureStore, 'deleteItemAsync').mockRejectedValueOnce(new Error('Delete failed'))
+        fetchMock.mockResolvedValueOnce(json(200, {}))
+        try {
+            await useAuthStore.getState().signOut()
+            expect(await loadTokens()).toBeNull()
+            expect(getSavedAccounts()).toEqual([])
+        } finally {
+            remove.mockRestore()
+        }
+    })
+
+    test('removing a saved account revokes only that login and clears its stored credentials', async () => {
+        const work = await addPersonal(NEW_HOST)
+        const saved = savedWorkAccount()
+        fetchMock.mockResolvedValueOnce(json(200, {}))
+        await useAuthStore.getState().removeAccount(work)
+        expect(fetchMock.mock.calls[2]?.[0]).toBe(`${HOST}/oauth/revoke`)
+        expect(String(fetchMock.mock.calls[2]?.[1]?.body)).toContain('token=old-refresh')
+        expect(await readSavedSession(saved)).toBeNull()
+        expect(await loadTokens()).toMatchObject({ accessToken: 'personal' })
+        expect(getSavedAccounts()).toEqual([])
     })
 
     test('concurrent 401s share one refresh, store the rotated pair and retry with the new token', async () => {

@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router'
 import { type ReactElement, useMemo } from 'react'
 import { Platform, ScrollView, Switch, Text, View } from 'react-native'
+import { AccountSwitcher } from '@/auth/AccountSwitcher'
 import { useAuthStore } from '@/auth/authStore'
 import { useViewer } from '@/auth/useViewer'
 import { useDemoMode } from '@/demo/demoMode'
@@ -82,6 +83,11 @@ export function SettingsScreen(): ReactElement {
                         Settings
                     </Text>
                     <EnvironmentRibbon host={sessionHost} style={styles.ribbon} />
+                    {signedIn && !demo ? (
+                        <SettingsGroup title="Account" testID="settings-account">
+                            <AccountSwitcher from="settings" />
+                        </SettingsGroup>
+                    ) : null}
                     <DefaultPageGroup />
                     <InboxViewGroup />
                     {signedIn && !demo ? <ProjectSwitcher /> : null}
@@ -134,11 +140,13 @@ export function SettingsScreen(): ReactElement {
                     <SettingsGroup title="App">
                         <SettingsRow label="Version" value={version} />
                     </SettingsGroup>
-                    <SettingsGroup title="Account" testID="settings-account">
-                        <SettingsRow label="Host" value={signedIn ? (host ?? 'Unknown') : 'Demo'} />
-                        {signedIn && email ? <SettingsRow label="Signed in as" value={email} /> : null}
-                        {demo ? <SettingsRow label="Project" value={viewer.projectName || 'None'} /> : null}
-                    </SettingsGroup>
+                    {demo ? (
+                        <SettingsGroup title="Account" testID="settings-account">
+                            <SettingsRow label="Host" value={signedIn ? (host ?? 'Unknown') : 'Demo'} />
+                            {signedIn && email ? <SettingsRow label="Signed in as" value={email} /> : null}
+                            <SettingsRow label="Project" value={viewer.projectName || 'None'} />
+                        </SettingsGroup>
+                    ) : null}
                     {isInternalBuild ? <EnvironmentGroup host={sessionHost} /> : null}
                     <LegalGroup accountHost={signedIn && !demo ? host : null} />
                     <SignOutSection />

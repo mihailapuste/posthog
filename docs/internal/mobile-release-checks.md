@@ -53,8 +53,13 @@ See [Mobile rebuild acknowledgement](../../products/mobile/docs/CI.md#mobile-reb
 ## Manual smoke checks
 
 - **Sign-in and account boundaries.** Sign in, restart and confirm the session restores. Switch projects
-  and verify reports, chats and Views change together. Sign out and use another account; previous data,
-  drafts and selections must not appear. Check canceled sign-in and an expired session.
+  and verify reports, chats and Views change together. In More, expand the account and add a second login
+  on the same host. Switch back from Settings and verify each account keeps its project. Check that Back
+  cannot reopen the other account's screens and its drafts never appear. Cancel a login and try switching
+  offline. Both should leave the current account active.
+- **Sign out.** Confirm the app removes the active login and waits for an explicit choice. Remove a saved
+  account, restart and check that it stays gone. Log in again and check that the browser lets you choose
+  another account. Test an expired session and the notification cleanup retry and **Sign out anyway** paths.
 - **Inbox and reports.** Refresh and load older reports, open one and check its evidence and read state.
   Resolve, dismiss and undo an action; confirm the result on the web. Start PostHog work and answer an
   agent question. Check external handoff and Copy prompt; preparing a prompt must leave report state unchanged.
