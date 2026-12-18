@@ -19,22 +19,22 @@ export function useExitDemo(): () => void {
 }
 
 // Demo mode stays on until the session ends, so no screen loads live data in between.
-export function useSignOutAction(): AsyncAction<[]> & { error: string | null; clearError: () => void } {
+export function useSignOutAction(): AsyncAction<[mode?: 'local']> & { error: Error | null; clearError: () => void } {
     const router = useRouter()
-    const [error, setError] = useState<string | null>(null)
+    const [error, setError] = useState<Error | null>(null)
     const signOut = useAuthStore((state) => state.signOut)
     const setDemo = useDemoMode((state) => state.setEnabled)
-    const action = useAsyncAction(async () => {
+    const action = useAsyncAction(async (mode?: 'local') => {
         setError(null)
         try {
-            await signOut()
+            await signOut(mode)
             if (useDemoMode.getState().enabled) {
                 track('mobile_demo_ended', { from: 'sign_out' })
             }
             setDemo(false)
             router.replace('/sign-in')
         } catch (caught) {
-            setError(toError(caught).message)
+            setError(toError(caught))
         }
     })
     return { ...action, error, clearError: () => setError(null) }

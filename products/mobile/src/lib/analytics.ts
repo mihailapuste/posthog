@@ -12,6 +12,8 @@ export type AnalyticsEvent =
     | 'mobile_sign_in_region_changed'
     | 'mobile_session_restored'
     | 'mobile_signed_out'
+    | 'mobile_sign_out_cleanup_failed'
+    | 'mobile_local_sign_out_confirmed'
     | 'mobile_account_reload_failed'
     | 'mobile_sign_out_confirm_shown'
     | 'mobile_sign_out_cancelled'

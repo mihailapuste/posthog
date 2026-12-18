@@ -12,12 +12,12 @@ Code: `src/features/notifications/`, `src/api/pushTokens.ts`. The root layout in
 | OS rotates the token                            | `addPushTokenListener` unregisters the old token before registering the new one. A failed delete keeps the old token for retry.                                                                                 |
 | App returns to the foreground                   | Rereads the permission and retries registration after an error, a missing token or a session change.                                                                                                            |
 | Settings, "Enable notifications" or "Try again" | Asks when the system allows it, retries a failed registration, or opens system settings when permission is blocked.                                                                                             |
-| Sign out or account switch                      | Waits for in-flight registration, then sends `POST /api/users/@me/push_tokens/unregister/` `{ token }` before changing credentials. A failed delete keeps the session and offers a retry.                       |
+| Sign out or account switch                      | Waits for in-flight registration, then sends `POST /api/users/@me/push_tokens/unregister/` `{ token }`. If that fails, switching stops and sign-out offers a retry or **Sign out anyway**.                      |
 
 The server keeps at most 20 tokens per user and evicts the oldest. Both endpoints need `user:write`.
 A successful registration assigns the token to the current user and removes other users' registrations of that token on the same instance. Concurrent registrations of the same token are serialized, including when no row exists yet.
 
-An expired session cannot authenticate an unregister request. Until the device successfully registers again on that instance, its previous registration can still receive pushes. Registration on another region or self-hosted instance cannot remove registrations on the old host. Explicit sign-out therefore still requires push cleanup before credentials are discarded. Messages already queued for delivery can also arrive after cleanup.
+An expired session cannot authenticate an unregister request. If the session expires or you choose **Sign out anyway** after a failed request, the device may still receive notifications for that account. Registering again on the same instance replaces the previous registration. Signing in to another region or self-hosted instance cannot remove registrations on the old host. Messages already queued for delivery can also arrive after cleanup.
 
 The app saves a newly issued token before its registration POST, because a lost response does not prove the server rejected it. Registration and unregistration requests have bounded deadlines. A failed storage read lets the launch gate settle with default push state.
 

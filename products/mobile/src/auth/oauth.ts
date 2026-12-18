@@ -218,7 +218,11 @@ export async function authorize({ host, clientId }: { host: string; clientId: st
     })
     let result: AuthSessionResult
     try {
-        result = await request.promptAsync({ authorizationEndpoint: `${host}/oauth/authorize` })
+        // A shared browser session can authorize the last account without showing the login screen.
+        result = await request.promptAsync(
+            { authorizationEndpoint: `${host}/oauth/authorize` },
+            { preferEphemeralSession: true }
+        )
     } catch (error) {
         throw new OAuthError('network', error instanceof Error ? error.message : undefined)
     }

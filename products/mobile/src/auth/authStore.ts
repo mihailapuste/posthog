@@ -64,7 +64,7 @@ export interface AuthState {
     signInWithPersonalApiKey: (host: string, key: string) => Promise<void>
     selectProject: (projectId: number, from: ProjectSwitchSource) => void
     reloadAccount: () => Promise<void>
-    signOut: () => Promise<void>
+    signOut: (mode?: 'local') => Promise<void>
 }
 
 const RESTORE_REFRESH_MARGIN_MS = 60_000
@@ -74,6 +74,8 @@ const FOREGROUND_REFRESH_MARGIN_MS = 24 * 60 * 60_000
 
 type SignOutTask = () => Promise<undefined | (() => void)>
 type SessionEndTask = () => void | Promise<void>
+
+export class SignOutCleanupError extends Error {}
 
 const signOutTasks = new Set<SignOutTask>()
 const sessionEndTasks = new Set<SessionEndTask>()
@@ -344,7 +346,9 @@ export const useAuthStore = create<AuthState>()(
                         }
                         const { user } = get()
                         if (!user) {
+                            const session = sessionGeneration()
                             await get().reloadAccount()
+                            if (sessionGeneration() !== session) return
                         }
                         set({ status: 'signed_in', signedIn: true })
                         if (!refreshedDuringRestore && AppState.currentState === 'active') {
@@ -481,20 +485,26 @@ export const useAuthStore = create<AuthState>()(
                     return promise
                 },
 
-                signOut: async () => {
+                signOut: async (mode) => {
                     ++signInIntent
                     await serializeSessionTransition(async () => {
                         const { host, clientId, status } = get()
                         if (status === 'signed_out') {
                             return
                         }
-                        if (status === 'signed_in') {
-                            await runSignOutTasks()
+                        if (status === 'signed_in' && mode !== 'local') {
+                            try {
+                                await runSignOutTasks()
+                            } catch (error) {
+                                track('mobile_sign_out_cleanup_failed')
+                                throw new SignOutCleanupError(toError(error).message)
+                            }
                         }
                         const tokens = getSessionTokens()
                         if (tokens?.kind === 'oauth' && tokens.refreshToken && host && clientId) {
-                            await revokeToken({ host, clientId, token: tokens.refreshToken })
+                            void revokeToken({ host, clientId, token: tokens.refreshToken })
                         }
+                        if (mode === 'local') track('mobile_local_sign_out_confirmed')
                         await endSession('user')
                     })
                 },

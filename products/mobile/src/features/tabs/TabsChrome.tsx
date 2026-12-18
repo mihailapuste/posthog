@@ -42,6 +42,7 @@ export function TabsChrome(): ReactElement {
             return
         }
         setMenuOpen(false)
+        signOut.clearError()
         setConfirmingSignOut(false)
     }
     const startSignOut = (): void => {
@@ -128,7 +129,7 @@ export function TabsChrome(): ReactElement {
                     signOut.clearError()
                     setConfirmingSignOut(false)
                 }}
-                onConfirmSignOut={() => void signOut.run()}
+                onConfirmSignOut={signOut.run}
             />
             {tab !== 'views' ? <ViewsToast toast={toasts.toast} onHide={toasts.hide} /> : null}
         </>

@@ -52,7 +52,7 @@ export function SignOutSection(): ReactElement {
                 signOut.clearError()
                 setConfirming(false)
             }}
-            onConfirm={() => void signOut.run()}
+            onConfirm={signOut.run}
             style={styles.confirm}
             testIDPrefix="settings"
         />
